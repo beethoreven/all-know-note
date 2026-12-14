@@ -18,7 +18,7 @@ INLINE = {"span", "font", "b", "strong", "i", "em", "u", "ins", "s", "strike", "
 
 # Styles that say nothing the app could show differently, or only how Evernote laid the page out.
 IGNORED_STYLES = re.compile(
-    r"^(--en-(naturalWidth|naturalHeight|chs|markholder|clipped-.*|viewAs|viewerProps|paragraph)|font-family|line-height|"
+    r"^(--en-(naturalWidth|naturalHeight|chs|markholder|clipped-.*|viewAs|viewerProps|paragraph|nodeId|richlink|href)|--inversion-type-color|font-family|line-height|"
     r"white-space(-collapse)?|word-(break|wrap|spacing)|overflow(-wrap|-x|-y)?|letter-spacing|text-indent|margin.*|"
     r"padding(-(top|bottom|right|left))?|border.*|display|box-sizing|orphans|widows|float|width|height|"
     r"(min|max)-(width|height)|vertical-align|font-variant.*|text-transform|caret-color|text-size-adjust|"
@@ -32,6 +32,12 @@ SIZES = [8, 10, 12, 14, 16, 18, 20]
 DEFAULT_SIZE = 12
 NAMED = {"black": (0, 0, 0), "white": (255, 255, 255), "red": (255, 0, 0), "blue": (0, 0, 255), "green": (0, 128, 0),
          "yellow": (255, 255, 0), "gray": (128, 128, 128), "grey": (128, 128, 128), "orange": (255, 165, 0)}
+
+
+# What [Converter.media] answers for a picture that was broken already, and what the note says in its place.
+BROKEN = {"broken": ""}
+BROKEN_TEXT = "（這張圖片在 Evernote 裡已經損壞）"
+GONE_TEXT = "（圖片已經失效）"
 
 
 @dataclass
@@ -168,6 +174,11 @@ class Converter:
             embed = self.media(e.get("hash", ""))
             if embed is None:
                 self.problems.append("attachment missing from the export")
+            elif embed == BROKEN:
+                self.used.append(e.get("hash"))
+                self._end_line(block, only_if_filled=True)
+                self.line.ops.append((BROKEN_TEXT, {}))
+                self._end_line({})
             else:
                 self.used.append(e.get("hash"))
                 self._embed(embed, block)
@@ -187,11 +198,20 @@ class Converter:
         self.notes.append(f"picture that was only a link and can't be had: {src}")
         self._end_line(block, only_if_filled=True)
         link = {"link": src} if src.startswith(("http://", "https://")) else {}
-        self.line.ops.append(("（圖片已經失效）", link))
+        self.line.ops.append((GONE_TEXT, link))
         self._end_line({})
 
     def _children(self, e, tag, css, inline, block, depth, lists) -> None:
         inline = {**inline, **self._inline(e, tag, css)}
+        # A card that shows a page: what stays of it is the link.
+        if (href := css.get("--en-href", "").strip('"')) and css.get("--en-richlink") == "true":
+            inline["link"] = href
+            if not "".join(e.itertext()).strip():
+                self._end_line(block, only_if_filled=True)
+                self.line.ops.append((href, dict(inline)))
+                self._end_line(dict(block))
+                self.notes.append(f"card of a page without a text, kept as its address: {href}")
+                return
         is_block = tag in BLOCKS
         if is_block:
             self._end_line(block, only_if_filled=True)
@@ -281,6 +301,10 @@ class Converter:
             out["align"] = align
         elif align in ("left", "start"):
             out.pop("align", None)
+        # Evernote indents by 40 pixels a step.
+        if tag not in ("ul", "ol", "li") and (m := re.fullmatch(r"(\d+)px", css.get("padding-left", css.get("margin-left", "")))) \
+                and int(m[1]) >= 40:
+            out["indent"] = min(int(m[1]) // 40, 8)
         if tag in ("ul", "ol"):
             lists = [*lists, "bullet" if tag == "ul" else "ordered"]
         if tag == "li":

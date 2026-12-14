@@ -203,3 +203,74 @@ def test_evernotes_database_isnt_touched(mac):
     before = mac.database.read_bytes()
     assert library.read(mac.database).notes[0].title == "一"
     assert mac.database.read_bytes() == before
+
+
+def test_a_picture_that_was_broken_already_leaves_a_word_in_its_place(mac):
+    good, broken = jpeg(), b"\xfd\xfd\xfd\xfd\x00\x10JFIF" + bytes(50)
+    mac.has("n1", "一")
+    mac.export("a", note("一", f"<div>前</div>{media(broken)}{media(good)}", (broken, "image/jpeg"), (good, "image/jpeg")))
+    assert mac.run() == 0
+    n = mac.package("第一本")[0]["notes"][0]
+    assert "這張圖片在 Evernote 裡已經損壞" in n["body"]
+    assert len(embeds(n)) == 1
+    assert "broken in Evernote already" in mac.report
+    assert "left out" not in mac.report
+
+
+def test_reading_from_the_mac_gives_what_the_export_gives(mac, tmp_path, monkeypatch):
+    """The same notes both ways, and what only this way shows: a picture whose record is another note's."""
+    photo, other = jpeg(), jpeg("blue", (30, 20))
+    body = f'<div>字<b>粗</b>後</div><div style="padding-left:80px">縮</div>{media(photo)}<div><br/></div>'
+    mac.has("n1", "一")
+    mac.has("n2", "二")
+    mac.has("n3", "空白範本", None)
+    mac.has("n4", "沒有歸屬", None)
+    mac.db.executescript("CREATE TABLE Attachment (id, parent_Note_id, dataHash, mime, isActive); CREATE TABLE NoteTag (Note_id);")
+    mac.db.execute("INSERT INTO Attachment VALUES (1, 'n1', ?, 'image/jpeg', 1), (2, 'n1', ?, 'image/jpeg', 1)", (md5(photo), md5(other)))
+    mac.db.commit()
+    home = tmp_path / "home"
+    copied = f"<div>抄的</div>{media(other)}"
+    for id_, text in (("n1", body + media(other)), ("n2", copied), ("n3", "<div><br/></div>"), ("n4", "<div>有字</div>")):
+        p = home / "conduit-fs/x/internal_rteDoc/y" / f"{id_}.dat"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(yjs(f"<en-note>{text}</en-note>"))
+    for f in (photo, other):
+        p = home / "resource-cache/User1/n1" / md5(f)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(f)
+        p.with_suffix(".meta").write_text("{}")
+    monkeypatch.setattr("local.HOME", home)
+    assert convert.main(["--local", str(mac.out), "--library", str(mac.database)]) == 0, mac.report
+    here = {n["title"]: n for n in mac.package("第一本")[0]["notes"]}
+    assert set(here) == {"一", "二", "沒有歸屬"}, "an empty template in no notebook is left out, and told"
+    assert "空白範本: empty, left out" in mac.report
+    assert len(embeds(here["二"])) == 1
+
+    mac.export("a", note("一", body + media(other), (photo, "image/jpeg"), (other, "image/jpeg")),
+               note("二", copied, (other, "image/jpeg")))
+    assert mac.run() == 0
+    for n in mac.package("第一本")[0]["notes"]:
+        mine = here[n["title"]]
+        assert (n["id"], n["body"]) == (mine["id"], mine["body"])
+    assert {"indent": 2} in [op.get("attributes") for op in json.loads(here["一"]["body"])]
+
+
+def yjs(xml):
+    """The body as the Evernote app stores it."""
+    import xml.etree.ElementTree as ET
+
+    from pycrdt import Doc, XmlElement, XmlFragment, XmlText
+    doc = Doc()
+    doc["content"] = root = XmlFragment()
+
+    def add(parent, e):
+        node = parent.children.append(XmlElement(e.tag, dict(e.attrib)))
+        if e.text:
+            node.children.append(XmlText(e.text))
+        for child in e:
+            add(node, child)
+            if child.tail:
+                node.children.append(XmlText(child.tail))
+
+    add(root, ET.fromstring(xml))
+    return doc.get_update()

@@ -1,6 +1,10 @@
-"""Turns Evernote exports (ENEX, one file per notebook) into transfer packages the app can import.
+"""Turns Evernote notes into transfer packages the app can import.
 
+    python convert.py --local <output folder> [--download]
     python convert.py <folder with .enex files> <output folder> [--library <database>] [--download]
+
+--local reads what the Evernote app keeps on this Mac; everything has to be downloaded there. Otherwise the
+notes come from exports, one ENEX file per notebook.
 
 One package per notebook, in the format of an export of one notebook (docs/SPEC.md 3.4). `report.txt` next to
 them lists what was converted and everything that needs a look. When a note uses something the tool has no
@@ -23,12 +27,10 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
 
 import enml
+from enex import EnexNote, read_enex
 import library
 import media
 
@@ -36,56 +38,6 @@ FORMAT_VERSION = 1
 TITLE_MAX, TAG_MAX, TAGS_MAX, NOTEBOOK_MAX = 100, 20, 20, 30
 # What the app calls the notebook that exists before the user makes any.
 FIRST_NOTEBOOK = "default"
-KNOWN_NOTE_FIELDS = {"title", "created", "updated", "note-attributes", "content", "resource", "tag"}
-KNOWN_NOTE_ATTRIBUTES = {"author", "source", "source-url", "source-application", "latitude", "longitude", "altitude",
-                         "subject-date", "reminder-order", "reminder-time", "reminder-done-time", "content-class"}
-
-
-@dataclass
-class EnexNote:
-    title: str
-    created: int
-    updated: int
-    body: str
-    tags: list[str]
-    remind_at: int | None
-    """Attachments by MD5."""
-    files: dict[str, bytes]
-    mimes: dict[str, str]
-    problems: list[str] = field(default_factory=list)
-
-
-def moment(text: str | None) -> int:
-    return round(datetime.strptime(text, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp() * 1000)
-
-
-def read_enex(path: Path) -> Iterator[EnexNote]:
-    for _, e in ET.iterparse(path):
-        if e.tag != "note":
-            continue
-        problems = [f"unknown part <{c.tag}> of a note" for c in e if c.tag not in KNOWN_NOTE_FIELDS]
-        about = {c.tag: c.text or "" for c in e.findall("note-attributes/*")}
-        problems += [f"unknown note attribute {k}" for k in about if k not in KNOWN_NOTE_ATTRIBUTES]
-        files, mimes = {}, {}
-        for r in e.findall("resource"):
-            data = r.find("data")
-            if data is None or data.get("encoding", "base64") != "base64":
-                problems.append("attachment in an unknown encoding")
-                continue
-            raw = base64.b64decode(data.text or "")
-            md5 = hashlib.md5(raw).hexdigest()
-            files[md5], mimes[md5] = raw, r.findtext("mime") or ""
-        created = moment(e.findtext("created"))
-        remind = about.get("reminder-time")
-        yield EnexNote(
-            title=e.findtext("title") or "",
-            created=created,
-            updated=moment(e.findtext("updated")) if e.findtext("updated") else created,
-            body=e.findtext("content") or "",
-            tags=[c.text or "" for c in e.findall("tag")],
-            remind_at=moment(remind) if remind and not about.get("reminder-done-time") else None,
-            files=files, mimes=mimes, problems=problems)
-        e.clear()
 
 
 def download(url: str) -> bytes | None:
@@ -104,6 +56,7 @@ class Run:
         self.problems: list[str] = []
         self.look: list[str] = []
         self.matched: set[str] = set()
+        self.broken: set[str] = set()
 
     # ── Which note it is ───────────────────────────────────────
 
@@ -135,14 +88,38 @@ class Run:
 
     # ── One notebook ───────────────────────────────────────────
 
-    def notebook(self, path: Path, out: Path) -> str:
+    def export(self, path: Path, out: Path) -> str:
         notes = list(read_enex(path))
         known = self.match(notes, path.name)
         books = Counter(k.notebook for k in known if k)
         if len(books) != 1:
             self.problems.append(f"{path.name}: its notes are in {len(books)} notebooks")
             return f"{path.name}: not converted"
-        book = self.library.notebooks[next(iter(books))]
+        return self.notebook(self.library.notebooks[next(iter(books))], notes, known, out)
+
+    def local(self, source, out: Path) -> list[str]:
+        """Every notebook. Notes in none go to the default one, unless there is nothing in them."""
+        by: dict[str, list[library.LibraryNote]] = {b: [] for b in self.library.notebooks}
+        default = next(b.id for b in self.library.notebooks.values() if b.default)
+        done = []
+        for n in self.library.notes:
+            by.setdefault(n.notebook if n.notebook in self.library.notebooks else default, []).append(n)
+        for id_, known in by.items():
+            notes = []
+            for n in [*known]:
+                note = source.note(n)
+                self.matched.add(n.id)
+                if n.notebook not in self.library.notebooks:
+                    empty = not note.files and not note.problems and not enml.visible(note.body)
+                    self.look.append(f"（不在任何記事本）／{n.title}: " + ("empty, left out" if empty else "put into the default notebook"))
+                    if empty:
+                        known.remove(n)
+                        continue
+                notes.append(note)
+            done.append(self.notebook(self.library.notebooks[id_], notes, known, out))
+        return done
+
+    def notebook(self, book: library.Notebook, notes: list[EnexNote], known: list, out: Path) -> str:
         files: dict[str, bytes] = {}
         converted = [c for n, k in zip(notes, known) if k and (c := self._note(n, k, book, files, f"{book.name}／{n.title}"))]
         data = {
@@ -169,6 +146,10 @@ class Run:
         def embed(content: bytes, md5: str) -> dict | None:
             try:
                 m = media.build(content, md5)
+            except media.Broken:
+                self.broken.add(md5)
+                self.look.append(f"{where}: picture that is broken in Evernote already ({n.mimes[md5]}, {len(content)} bytes)")
+                return enml.BROKEN
             except media.Unsupported as e:
                 self.problems.append(f"{where}: {e}")
                 return None
@@ -184,7 +165,7 @@ class Run:
                 return None
             try:
                 m = media.build(content, hashlib.md5(content).hexdigest())
-            except media.Unsupported:
+            except (media.Unsupported, media.Broken):
                 return None  # An error page instead of the picture.
             files.update(m.files)
             return m.embed
@@ -231,7 +212,7 @@ class Run:
             return
         for n, m in zip(notes, data["notes"]):
             delta = json.loads(m["body"])
-            mine = enml.squeeze(enml.plain(delta)).replace("（圖片已經失效）", "")
+            mine = enml.squeeze(enml.plain(delta)).replace(enml.GONE_TEXT, "").replace(enml.squeeze(enml.BROKEN_TEXT), "")
             if mine != enml.visible(n.body):
                 self.problems.append(f"{book}／{n.title}: the text isn't the same")
             got = []
@@ -244,7 +225,7 @@ class Run:
                 if cover not in sums:
                     self.problems.append(f"{book}／{n.title}: a preview is missing")
                 got.append(sums.get(id_))
-            want = [e.get("hash") for e in enml.parse(n.body).iter("en-media")]
+            want = [h for e in enml.parse(n.body).iter("en-media") if (h := e.get("hash")) not in self.broken]
             linked = [g for g in got if g not in want]
             if [g for g in got if g in want] != want or None in got:
                 self.problems.append(f"{book}／{n.title}: {len(want)} attachments in the text, "
@@ -270,16 +251,26 @@ def safe_name(name: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    args.add_argument("source", type=Path)
+    args.add_argument("source", type=Path, nargs="?")
     args.add_argument("out", type=Path)
+    args.add_argument("--local", action="store_true")
     args.add_argument("--library", type=Path)
     args.add_argument("--download", action="store_true")
     a = args.parse_args(argv)
-    exports = sorted(a.source.glob("*.enex"))
-    if not exports:
-        raise SystemExit(f"no .enex files in {a.source}")
-    run = Run(library.read(a.library or library.find()), download if a.download else None)
-    done = [run.notebook(p, a.out) for p in exports]
+    if a.local == (a.source is not None):
+        args.error("give either a folder with .enex files or --local")
+    fetch = download if a.download else None
+    if a.local:
+        from local import LocalEvernote
+        source = LocalEvernote(database=a.library)
+        run = Run(source.library, fetch)
+        done = run.local(source, a.out)
+    else:
+        exports = sorted(a.source.glob("*.enex"))
+        if not exports:
+            raise SystemExit(f"no .enex files in {a.source}")
+        run = Run(library.read(a.library or library.find()), fetch)
+        done = [run.export(p, a.out) for p in exports]
     missing = run.missing()
     report = ["# 轉換結果", *done, "", f"# 沒有處理規則，或核對不一致（{len(run.problems)}）", *run.problems, "",
               f"# 請看一下（{len(run.look)}）", *run.look, "", f"# Evernote 裡有、匯出檔沒有的筆記（{len(missing)}）", *missing]

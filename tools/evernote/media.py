@@ -26,6 +26,11 @@ class Unsupported(Exception):
     pass
 
 
+class Broken(Exception):
+    """A picture whose bytes were once treated as text: every byte that isn't valid there became 0xFD.
+    Evernote can't show it either, and nothing brings it back."""
+
+
 @dataclass
 class Media:
     """An embed for the body, and the files it needs by their path in the package."""
@@ -62,6 +67,8 @@ def preview(image: Image.Image) -> tuple[bytes, int, int]:
 
 
 def build(data: bytes, md5: str) -> Media:
+    if data[:4] == b"\xfd" * 4 or data[:4] == b"\xfdPNG":
+        raise Broken
     if data[4:8] == b"ftyp" and data[8:12] not in (b"heic", b"heix", b"mif1", b"msf1", b"avif"):
         return _video(data, md5)
     try:

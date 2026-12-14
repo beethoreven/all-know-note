@@ -17,7 +17,7 @@
 | 檔案 | 用途 |
 |---|---|
 | `docs/SPEC.md` | 規格：功能、資料格式、同步與清理的規則 |
-| `tools/evernote/` | 把 Evernote 的匯出檔（ENEX）轉成 App 可以匯入的檔案 |
+| `tools/evernote/` | 把 Evernote 的筆記轉成 App 可以匯入的檔案 |
 | `tools/sync_texts.sh` | 把 App 內建的使用者條款與隱私權政策複製到網站，讓兩邊永遠是同一份 |
 
 ### 使用方式
@@ -67,18 +67,19 @@ App、網站、後端與 Google 登入要互相填對方的設定才能運作，
 
 ### 從 Evernote 搬移
 
-需要 Python 3.15、ffmpeg，以及登入過的 Evernote 電腦版：記事本名稱與星號只存在它的資料庫裡，工具只讀取副本。
+需要 Python 3.15、ffmpeg，以及在這台 Mac 上登入過的 Evernote 電腦版。工具只讀取它存在本機的資料，不會更動。
 
 1. 準備工具：
    ```bash
    cd tools/evernote && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
    ```
-2. 在 Evernote 電腦版把每一本記事本匯出成 ENEX，放進同一個資料夾。
+2. 打開 Evernote 電腦版，等它把筆記與附件都下載完。
 3. 轉換。`--download` 會試著抓回只存了網址的圖片：
    ```bash
-   .venv/bin/python convert.py <ENEX 資料夾> <輸出資料夾> --download
+   .venv/bin/python convert.py --local <輸出資料夾> --download
    ```
-4. 看輸出資料夾的 `report.txt`。遇到沒有處理規則的格式時不會輸出任何檔案，報告會寫是什麼。
+   也可以改用匯出檔：在 Evernote 把每一本記事本匯出成 ENEX，放進同一個資料夾，把 `--local` 換成那個資料夾。
+4. 看輸出資料夾的 `report.txt`。有檔案還沒下載，或遇到沒有處理規則的格式時，不會輸出任何檔案，報告會寫是什麼。
 5. 每本記事本是一個 `.zip`，在 App 的「匯入/匯出」匯入。這些檔案沒有加密，匯入後請刪除。
 
 工具的測試：
@@ -106,7 +107,7 @@ all-know-note (全知筆記) is a personal note-taking app for Android. Notes ho
 | File | Purpose |
 |---|---|
 | `docs/SPEC.md` | The spec (in Chinese): features, data formats, the rules for syncing and clearing up |
-| `tools/evernote/` | Turns Evernote exports (ENEX) into files the app imports |
+| `tools/evernote/` | Turns Evernote notes into files the app imports |
 | `tools/sync_texts.sh` | Copies the app's Terms of Use and Privacy Policy to the website, so both always carry the same text |
 
 ### Usage
@@ -156,18 +157,19 @@ The app, website, backend and Google sign-in each need the others' settings, so 
 
 ### Moving from Evernote
 
-Needs Python 3.15, ffmpeg and the Evernote desktop app, signed in: notebook names and stars exist only in its database, of which the tool reads a copy.
+Needs Python 3.15, ffmpeg and the Evernote desktop app, signed in on this Mac. The tool only reads what the app keeps there and changes nothing.
 
 1. Prepare the tool:
    ```bash
    cd tools/evernote && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
    ```
-2. In the Evernote desktop app export every notebook as ENEX into one folder.
+2. Open the Evernote desktop app and let it download all notes and attachments.
 3. Convert. `--download` tries to fetch pictures that are only an address:
    ```bash
-   .venv/bin/python convert.py <ENEX folder> <output folder> --download
+   .venv/bin/python convert.py --local <output folder> --download
    ```
-4. Read `report.txt` in the output folder. When a note uses a format the tool has no rule for, nothing is written and the report names it.
+   Exports work too: export every notebook as ENEX into one folder and give that folder in place of `--local`.
+4. Read `report.txt` in the output folder. When a file isn't downloaded yet, or a note uses a format the tool has no rule for, nothing is written and the report names it.
 5. Every notebook is one `.zip`; import it in the app under 「匯入/匯出」. The files aren't encrypted, so delete them afterwards.
 
 The tool's tests:

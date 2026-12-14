@@ -1,1 +1,3 @@
 pillow==13.0.0
+# Reads the note bodies that the Evernote app keeps (Yjs documents).
+pycrdt==0.14.13

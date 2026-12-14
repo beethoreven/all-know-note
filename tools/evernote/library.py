@@ -34,6 +34,7 @@ class LibraryNote:
     notebook: str | None
     starred: bool
     snippet: str
+    remind_at: int | None = None
 
 
 @dataclass
@@ -50,6 +51,11 @@ def find(root: Path = HOME) -> Path:
 
 
 def read(path: Path) -> Library:
+    return open_copy(path)[0]
+
+
+def open_copy(path: Path, extra=lambda db: ()) -> tuple:
+    """The library, and what [extra] reads from the same copy."""
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / "library.sql"
         for suffix in ("", "-wal"):
@@ -57,7 +63,7 @@ def read(path: Path) -> Library:
                 shutil.copyfile(f"{path}{suffix}", f"{copy}{suffix}")
         db = sqlite3.connect(copy)
         try:
-            return _read(db)
+            return (_read(db), *extra(db))
         finally:
             db.close()
 
