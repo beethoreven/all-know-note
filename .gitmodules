@@ -1,0 +1,3 @@
+[submodule "all-know-note-app"]
+	path = all-know-note-app
+	url = https://github.com/beethoreven/all-know-note-app.git
