@@ -1,3 +1,9 @@
 [submodule "all-know-note-app"]
 	path = all-know-note-app
 	url = https://github.com/beethoreven/all-know-note-app.git
+[submodule "all-know-note-web"]
+	path = all-know-note-web
+	url = https://github.com/all-know-note/all-know-note-web.git
+[submodule "router-backend"]
+	path = router-backend
+	url = https://github.com/beethoreven/router-backend.git
